@@ -98,8 +98,15 @@ h2{font-size:1.5rem;letter-spacing:-.015em;margin:0 0 4px}
 .row{display:grid;grid-template-columns:1fr 120px 32px;gap:6px;align-items:center}
 .row.with-date{grid-template-columns:1fr 132px 110px 32px}
 .row.with-cat{grid-template-columns:1fr 130px 132px 110px 32px}
-.row.debt{grid-template-columns:1fr 104px 104px 132px 32px}
-.row.with-bill{grid-template-columns:1fr 150px 120px 32px}
+.row.debt{grid-template-columns:1fr 1fr 150px 32px 32px}
+.debt-boxes{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:12px}
+.debt-box{border:1px solid var(--line);border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:6px}
+.debt-head{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center;margin-bottom:2px}
+.debt-head input{width:100%;min-width:0;background:var(--field);border:1px solid var(--line);border-radius:8px;padding:8px 10px;height:40px;font-weight:600}
+.debt-head input:focus{border-color:var(--green);outline:none;background:var(--surface)}
+.debt-box .add{margin-top:2px}
+.row.with-bill{grid-template-columns:1fr 130px 120px 32px}
+.bill-name{display:flex;gap:6px;min-width:0}.bill-name > *{flex:1 1 0;min-width:0}
 .bill-grid{overflow-x:auto;margin-top:4px}
 .bill-grid table{border-collapse:collapse;width:100%;font-size:.9rem;min-width:520px}
 .bill-grid th,.bill-grid td{padding:8px 6px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
@@ -128,6 +135,10 @@ h2{font-size:1.5rem;letter-spacing:-.015em;margin:0 0 4px}
 .field-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px}
 .btn{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:9px 14px;font-weight:600}
 .btn.primary{background:var(--green);border-color:var(--green);color:var(--surface)}
+.save-bar{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:50;display:flex;align-items:center;gap:10px;padding:10px 12px 10px 16px;background:var(--surface);border:1px solid var(--green);border-radius:12px;box-shadow:0 6px 24px rgba(0,0,0,.35);max-width:calc(100% - 24px)}
+.save-bar[hidden]{display:none}
+#main{padding-bottom:90px}
+.save-bar span{font-weight:600;margin-right:6px}
 .btn.danger{color:var(--plum)}
 .btn:hover{border-color:var(--green)}
 .banner{display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:var(--mustard-soft);border-radius:12px;padding:12px 14px;margin-bottom:16px}
@@ -150,6 +161,9 @@ h2{font-size:1.5rem;letter-spacing:-.015em;margin:0 0 4px}
   .row,.row.with-date,.row.with-cat,.row.debt,.row.with-bill{grid-template-columns:1fr 1fr 32px}
   .row > input:first-child{grid-column:1/3}
   .row.with-cat select{grid-column:1/2}
+  .row.debt{grid-template-columns:1fr 1fr 1fr 32px 32px}
+  .row.debt > input:first-child{grid-column:auto}
+  .debt-boxes{grid-template-columns:1fr}
   .colhead{display:none}
   .row{padding-bottom:8px;border-bottom:1px solid var(--line)}
   .month strong{min-width:112px;font-size:.95rem}
@@ -175,11 +189,30 @@ h2{font-size:1.5rem;letter-spacing:-.015em;margin:0 0 4px}
   <nav class="tabs" id="tabs" role="tablist"></nav>
 </header>
 <main id="main"><div class="loading">Loading your balance sheet…</div></main>
+<!-- shows when there are edits that haven't been saved yet -->
+<div class="save-bar" id="saveBar" hidden>
+  <span>You have unsaved changes</span>
+  <button class="btn" id="discardBtn">Discard</button>
+  <button class="btn primary" id="saveBtn">Save changes</button>
+</div>
 <input type="file" id="importFile" accept=".json,application/json" hidden>
 
 <script src="firebase-config.js"></script>
 <script>
 (() => {
+/* Map of this script (search for the section name to jump there):
+   helpers    money formatting, hide amounts (fmt)
+   defaults   starting lists and settings for a new sheet
+   state      months, current month, month totals (calc), money in hand (carried)
+   storage    Firebase / this-device saving; edits wait for the Save changes bar (markDirty, saveNow, discardChanges, flush)
+   tabs       tab bar
+   homes      section library (SECTION_TYPES) and the template every new home starts with
+   personal   personal expenditure tabs (My allowance…) and where each one's data is kept (personKeys)
+   views      one function per tab: overview, income, house (every home tab), person (every personal tab), newHouse, debts, settings
+   events     typing, month arrows, buttons (Show/Hide amounts, add/remove rows…)
+   backup     download / restore backup
+   start      sign-in screen and app startup */
+
 /* ---------- helpers ---------- */
 const $ = (s, r = document) => r.querySelector(s);
 const rid = () => Math.random().toString(36).slice(2, 10);
@@ -191,6 +224,7 @@ const monthKey = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(
 const shiftMonth = (k, n) => { let [y, m] = k.split('-').map(Number); m += n; while (m > 12) { m -= 12; y++; } while (m < 1) { m += 12; y--; } return y + '-' + String(m).padStart(2, '0'); };
 const monthDiff = (a, b) => { const [y1, m1] = a.split('-').map(Number), [y2, m2] = b.split('-').map(Number); return (y2 - y1) * 12 + (m2 - m1); };
 const monthLabel = (k, short) => { const [y, m] = k.split('-').map(Number); return new Date(y, m - 1, 1).toLocaleDateString('en-GB', short ? {month:'short'} : {month:'long', year:'numeric'}); };
+// money format, e.g. "Rs 1,200"; hide amounts: on the Overview tab shows dots while state.hide is on
 const fmt = n => { const c = state.config?.currency || 'Rs'; if (state.hide && state.tab === 'overview') return c + ' ••••••'; const s = Math.round(Math.abs(n)).toLocaleString('en-US'); return (n < 0 ? '−' : '') + c + ' ' + s; };
 
 /* ---------- defaults ---------- */
@@ -198,7 +232,7 @@ const DEFAULT_CONFIG = {
   currency: 'Rs', opening: '', eduLabel: "Sisters' education", eduTarget: '', eduDue: '', eduPaid: '',
   custom: [], cats: ['Food', 'Transport', 'Mobile & internet', 'Clothes', 'Outings', 'Health', 'Gifts', 'Other']
 };
-const DEFAULT_LEDGER = { lent: [], iOwe: [], owedToMe: [] };
+const DEFAULT_LEDGER = { lent: [], borrowed: [], iOwe: [], owedToMe: [] };
 const seedItem = label => ({ id: rid(), label, amount: '' });
 function seedLists() {
   return {
@@ -207,31 +241,63 @@ function seedLists() {
     bills: ['Electricity', 'Gas', 'Water', 'Internet'].map(seedItem),
     home: [seedItem('Regular home expense')],
     homeExtra: [], pocket: [seedItem('Sister 1'), seedItem('Sister 2')],
-    donation: [], unexpected: [],
-    oldHouse: [],
+    donation: [], unexpected: [], edu: [],
     newHouse: [], myItems: []
   };
 }
-const RECURRING = ['income', 'rent', 'bills', 'home', 'pocket', 'donation'];
+// old house bill table from earlier versions; only read once to move it into the Old house home
 const DEFAULT_OLDBILLS = { start: '2026-06', bills: [{ id: 'b-ele', name: 'Electricity' }, { id: 'b-gas', name: 'Gas' }, { id: 'b-wat', name: 'Water' }], cells: {} };
-function oldPaidIn(k) {
-  let t = 0; const ob = state.oldBills; if (!ob) return 0;
-  for (const b of ob.bills) for (const c of Object.values(ob.cells[b.id] || {})) if (c.paidIn === k && !c.skip) t += num(c.amount);
-  return t;
-}
-function oldGridTotal() { let t = 0; for (const b of state.oldBills.bills) for (const c of Object.values(state.oldBills.cells[b.id] || {})) t += num(c.amount); return t; }
 
-const GROUPS = [
-  ['rent', 'Rent', '--c-rent'], ['bills', 'Bills', '--c-bills'], ['home', 'Home expense', '--c-home'],
-  ['homeExtra', 'Extra home expense', '--c-extra'], ['pocket', 'Pocket money', '--c-pocket'],
-  ['donation', 'Donation', '--c-donation'], ['unexpected', 'Unexpected', '--c-unexpected'],
-  ['allowance', 'My allowance', '--c-allowance'], ['oldHouse', 'Old house', '--c-old']
-];
+/* ---------- homes ---------- */
+// section library for home tabs: row style (mode), copied to next month (recurring), colour in the Overview bar
+// bill names offered in the Bills dropdown ("Other…" lets you type any name)
+const BILL_TYPES = ['Electricity', 'Gas', 'Water', 'Internet', 'Garbage'];
+// "Bill for month" dropdown: short names, a year back and a month ahead of the month you're on
+const SHORT_MONTHS = ['Jan', 'Feb', 'March', 'April', 'May', 'June', 'July', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const shortMonth = k => SHORT_MONTHS[+k.slice(5, 7) - 1] + ' ' + k.slice(0, 4);
+function billMonthSelect(value) {
+  const ks = []; for (let n = 1; n >= -12; n--) ks.push(shiftMonth(state.cur, n));
+  if (!ks.includes(value)) ks.push(value); // keep an older month that's already chosen
+  return `<select data-f="billFor" aria-label="Bill for month">${ks.map(k => `<option value="${k}" ${k === value ? 'selected' : ''}>${shortMonth(k)}</option>`).join('')}</select>`;
+}
+const billType = label =>BILL_TYPES.find(b => b.toLowerCase() === String(label || '').trim().toLowerCase());
+const SECTION_TYPES = {
+  rent: { title: 'Rent', recurring: true, color: 'var(--c-rent)' },
+  bills: { title: 'Bills', mode: 'bill', recurring: true, color: 'var(--c-bills)', hint: 'Pick which month each bill is for.' },
+  home: { title: 'Home expense', recurring: true, color: 'var(--c-home)', hint: 'The regular monthly amount for the house.' },
+  homeExtra: { title: 'Extra home expense', mode: 'date', color: 'var(--c-extra)', hint: 'Anything given on top of the regular amount this month.' },
+  pocket: { title: 'Pocket money', recurring: true, color: 'var(--c-pocket)', placeholder: 'Name', hint: 'Monthly pocket money for your sisters.' },
+  donation: { title: 'Donation', mode: 'date', recurring: true, color: 'var(--c-donation)', placeholder: 'To whom / what for' },
+  unexpected: { title: 'Unexpected purchases', mode: 'date', color: 'var(--c-unexpected)', hint: 'Repairs, emergencies, one-off buys.' },
+  edu: { title: 'Education', recurring: true, color: 'var(--c-edu)', placeholder: 'Fees, books…', hint: "Taken out of this month's remaining money." },
+  fuel: { title: 'Fuel', mode: 'date', color: '#B0476E' },
+  travel: { title: 'Travel', mode: 'date', color: '#3B78A3' },
+  groceries: { title: 'Groceries', mode: 'date', color: '#4D9A61' },
+  repairs: { title: 'Repairs', mode: 'date', color: '#6E7F37' },
+  custom: { title: 'Custom…', mode: 'date', color: 'var(--c-custom)' }
+};
+// sections every new home starts with
+const HOME_TEMPLATE = ['rent', 'bills', 'home', 'homeExtra', 'pocket', 'donation', 'unexpected', 'edu'];
+// every section of every home, including closed ones (their past amounts still count)
+const homeSections = () => state.config.homes.flatMap(h => h.sections);
+const sectionType = s => SECTION_TYPES[s.type] || SECTION_TYPES.custom;
+// lists copied into a new month: income plus the open "recurring" sections (rent, bills…)
+const recurringKeys = () => ['income', ...homeSections().filter(s => !s.closed && sectionType(s).recurring).map(s => s.id)];
+
+/* ---------- personal ---------- */
+// personal expenditure tabs (the first one was "My allowance"); each has a monthly amount, expenses and two owe lists.
+// the first keeps the original data keys, later ones get keys with their own id
+const personKeys = p => p.id === 'p1'
+  ? { amount: 'allowance', items: 'myItems', owed: 'owedToMe', owe: 'iOwe' }
+  : { amount: 'allowance_' + p.id, items: p.id + '_items', owed: p.id + '_owedToMe', owe: p.id + '_iOwe' };
+// copy each open person's monthly amount from one month to another
+const copyAmounts = (from, m) => { for (const p of state.config.people) if (!p.closed) { const k = personKeys(p).amount; m[k] = from[k] ?? ''; } };
 const CAT_COLORS = ['#2A8F8A', '#C08A22', '#8A68B0', '#3B78A3', '#B0476E', '#4D9A61', '#9C5A86', '#6E7F37', '#5257C4', '#7C8A85'];
 
 /* ---------- state ---------- */
-const state = { config: null, ledger: null, months: {}, cur: monthKey(new Date()), tab: 'overview', hide: (() => { try { return localStorage.getItem('bs-hide') === '1'; } catch (e) { return false; } })() };
+const state = { config: null, ledger: null, months: {}, cur: monthKey(new Date()), tab: 'overview', hide: true, notes: new Set(), billOther: new Set() }; // hide amounts: always on when the app opens (set to false to show by default)
 
+// get a month's data, creating it when you first open that month
 function getMonth(k = state.cur) {
   if (!state.months[k]) {
     // a new month starts with the previous month's regular amounts
@@ -239,13 +305,15 @@ function getMonth(k = state.cur) {
     const m = { month: k, lists: seedLists(), allowance: '', edu: '', _new: true };
     if (prev) {
       const from = state.months[prev], gap = monthDiff(prev, k);
-      for (const key of RECURRING) m.lists[key] = (from.lists[key] || []).map(i => ({ ...i, id: rid(), ...(i.billFor ? { billFor: shiftMonth(i.billFor, gap) } : {}) }));
-      m.allowance = from.allowance; m.edu = from.edu; m._from = prev;
+      for (const key of recurringKeys()) m.lists[key] = (from.lists[key] || []).map(i => ({ ...i, id: rid(), ...(i.billFor ? { billFor: shiftMonth(i.billFor, gap) } : {}) }));
+      copyAmounts(from, m); m._from = prev;
     }
     state.months[k] = m;
   }
   const m = state.months[k];
   for (const c of state.config.custom) m.lists[c.id] ||= [];
+  for (const s of homeSections()) m.lists[s.id] ||= [];
+  for (const p of state.config.people) m.lists[personKeys(p).items] ||= [];
   for (const key of Object.keys(seedLists())) m.lists[key] ||= [];
   return m;
 }
@@ -253,27 +321,35 @@ function touchMonth(k = state.cur) { const m = getMonth(k); m._new = false; mark
 function savedMonths() { return Object.entries(state.months).filter(([, m]) => !m._new).map(([k]) => k).sort(); }
 function prevSaved(k) { return savedMonths().filter(x => x < k).pop(); }
 
+// spending groups with their totals; used by Spent and the colour bar
+// home sections of the same kind add up across all homes (Rent of every home is one "Rent" group)
 function groupsFor(m) {
-  const L = m.lists;
-  const g = GROUPS.map(([key, label, color]) => ({ key, label, color: `var(${color})`, value: key === 'allowance' ? num(m.allowance) : key === 'oldHouse' ? sum(L[key]) + oldPaidIn(m.month) : sum(L[key]) }));
+  const L = m.lists, by = new Map();
+  for (const s of homeSections()) {
+    if (s.type === 'edu') continue; // education is taken out separately, see calc
+    const t = sectionType(s), own = s.type === 'custom' || !SECTION_TYPES[s.type], key = own ? s.id : s.type;
+    const g = by.get(key) || { key, label: own ? s.title || 'Other' : t.title, color: t.color, value: 0 };
+    g.value += sum(L[s.id]); by.set(key, g);
+  }
+  const g = [...by.values()];
+  // each personal tab's monthly amount counts as spending (closed ones too, for past months)
+  for (const p of state.config.people) g.push({ key: 'p:' + p.id, label: p.name, color: 'var(--c-allowance)', value: num(m[personKeys(p).amount]) });
   state.config.custom.filter(c => c.counts).forEach(c => g.push({ key: c.id, label: c.name, color: 'var(--c-custom)', value: sum(L[c.id]) }));
   return g;
 }
+// month totals: left ("Remaining" / "Left this month") = income − spent − education
 function calc(m) {
   const income = sum(m.lists.income);
   const spent = groupsFor(m).reduce((s, x) => s + x.value, 0);
-  const edu = num(m.edu);
+  const edu = homeSections().filter(s => s.type === 'edu').reduce((t, s) => t + sum(m.lists[s.id]), 0);
   return { income, spent, edu, left: income - spent - edu };
 }
+// "Carried from earlier months": opening balance + what was left in every earlier saved month
+// money in hand at month end = carried + this month's left
 function carried(k) {
   let c = num(state.config.opening);
   for (const mk of savedMonths()) if (mk < k) c += calc(state.months[mk]).left;
   return c;
-}
-function eduSaved() {
-  let t = 0;
-  for (const [k, m] of Object.entries(state.months)) if (!m._new || k === state.cur) t += num(m.edu);
-  return t - num(state.config.eduPaid);
 }
 
 /* ---------- storage ---------- */
@@ -336,7 +412,8 @@ async function retry(fn) {
     throw e;
   }
 }
-function applyDocs(all) {
+function applyDocs(all) { applying = true; try { applyDocsInner(all); } finally { applying = false; } }
+function applyDocsInner(all) {
   state.config = Object.assign(clone(DEFAULT_CONFIG), all.config || {});
   state.ledger = Object.assign(clone(DEFAULT_LEDGER), all.ledger || {});
   const keep = {};
@@ -344,6 +421,12 @@ function applyDocs(all) {
     if (id.startsWith('m-')) { const k = id.slice(2); keep[k] = Object.assign({ lists: {}, allowance: '', edu: '' }, body, { month: k }); }
   }
   state.months = keep;
+  // move the old single education amount into the Education list
+  for (const [k, m] of Object.entries(keep)) {
+    if (!num(m.edu)) continue;
+    m.lists.edu = (m.lists.edu || []).concat({ id: rid(), label: 'Education', amount: m.edu });
+    m.edu = ''; markDirty('m-' + k);
+  }
   state.oldBills = Object.assign(clone(DEFAULT_OLDBILLS), all.oldBills || {});
   // move old-house bill lines from earlier versions into the bill grid
   let moved = false;
@@ -364,10 +447,49 @@ function applyDocs(all) {
     if (rest.length !== list.length) { m.lists.oldHouse = rest; moved = true; dirty.add('m-' + k); }
   }
   if (moved) markDirty('oldBills');
+  // homes: the Home tab and the Old house tab of earlier versions become editable homes (runs once)
+  if (!state.config.homes) {
+    state.config.homes = [
+      { id: 'h1', name: 'Home', sections: HOME_TEMPLATE.map(t => ({ id: t, type: t })) }, // keeps the existing list keys
+      { id: 'hold', name: 'Old house', sections: HOME_TEMPLATE.map(t => ({ id: 'hold_' + t, type: t })) }];
+    // old house bills go into its Bills section in the month they were paid, other costs into Unexpected purchases;
+    // fixed ids so running this again (e.g. restoring an old backup) never adds them twice
+    const into = (k, key, item) => {
+      const m = keep[k] ||= { month: k, lists: {}, allowance: '', edu: '' }, list = m.lists[key] ||= [];
+      if (!list.some(i => i.id === item.id)) list.push(item);
+      dirty.add('m-' + k);
+    };
+    for (const b of state.oldBills.bills) for (const [bm, c] of Object.entries(state.oldBills.cells[b.id] || {}))
+      if (!c.skip && num(c.amount)) into(c.paidIn || bm, 'hold_bills', { id: 'ob-' + b.id + '-' + bm, label: b.name, billFor: bm, amount: c.amount });
+    for (const [k, m] of Object.entries(keep)) {
+      for (const it of m.lists.oldHouse || []) into(k, 'hold_unexpected', it);
+      delete m.lists.oldHouse;
+    }
+    markDirty('config');
+  }
+  // personal tabs: "My allowance" of earlier versions becomes the first one (runs once)
+  if (!state.config.people) { state.config.people = [{ id: 'p1', name: 'My allowance' }]; markDirty('config'); }
+  for (const p of state.config.people) { const k = personKeys(p); state.ledger[k.owed] ||= []; state.ledger[k.owe] ||= []; }
 }
 
-const dirty = new Set(); let saveTimer = null, flushing = false;
-function markDirty(id) { dirty.add(id); setStatus('Saving…'); clearTimeout(saveTimer); saveTimer = setTimeout(flush, 700); }
+// Saving only happens when "Save changes" is pressed. Edits wait in `dirty` and the
+// save bar shows; "Discard" reloads the last saved data. Data fixes made while loading
+// (applying = true) and backup restores still save straight away.
+const dirty = new Set(); let saveTimer = null, flushing = false, applying = false;
+function markDirty(id) {
+  dirty.add(id); clearTimeout(saveTimer);
+  if (applying) { setStatus('Saving…'); saveTimer = setTimeout(flush, 700); return; }
+  setStatus('Not saved'); showSaveBar();
+}
+function showSaveBar() { $('#saveBar').hidden = !dirty.size; }
+function saveNow() { clearTimeout(saveTimer); setStatus('Saving…'); $('#saveBar').hidden = true; flush(); }
+async function discardChanges() {
+  if (!confirm('Discard your unsaved changes?')) return;
+  dirty.clear(); clearTimeout(saveTimer); $('#saveBar').hidden = true;
+  try { applyDocs(await store.loadAll()); setStatus(store.kind === 'cloud' ? 'Synced' : 'This device only'); }
+  catch (e) { setStatus('Could not reload', true); }
+  render();
+}
 function bodyFor(id) {
   if (id === 'config') return state.config;
   if (id === 'ledger') return state.ledger;
@@ -378,13 +500,16 @@ function bodyFor(id) {
 async function flush() {
   if (flushing) { saveTimer = setTimeout(flush, 400); return; }
   flushing = true;
+  let id = null;
   try {
-    while (dirty.size) { const id = [...dirty][0]; dirty.delete(id); await store.save(id, bodyFor(id)); }
+    while (dirty.size) { id = [...dirty][0]; dirty.delete(id); await store.save(id, bodyFor(id)); id = null; }
     setStatus(store.kind === 'cloud' ? (store.pendingOffline ? 'Saved offline' : 'Saved') : 'Saved on this device');
-    store.pendingOffline = false;
+    store.pendingOffline = false; showSaveBar();
   } catch (e) {
-    setStatus(e && e.code === 'quota_exceeded' ? 'Storage full' : 'Not saved, retrying', true);
-    setTimeout(() => { for (const id of ['config', 'ledger']) dirty.add(id); flush(); }, 4000);
+    if (id) dirty.add(id); // keep the failed doc queued, not just config and ledger
+    console.error('Save failed', id, e);
+    setStatus(e && e.code === 'quota_exceeded' ? 'Storage full' : 'Not saved, retrying' + (e && e.code ? ' (' + e.code + ')' : ''), true);
+    setTimeout(flush, 4000);
   }
   flushing = false;
 }
@@ -392,8 +517,10 @@ function setStatus(t, err) { const s = $('#status'); s.textContent = t; s.classL
 
 /* ---------- tabs ---------- */
 function tabs() {
-  const t = [['overview', 'Overview'], ['income', 'Income'], ['home', 'Home'], ['allowance', 'My allowance'],
-    ['oldHouse', 'Old house'], ['newHouse', 'New house'], ['edu', 'Education fund'], ['debts', 'Debts']];
+  const t = [['overview', 'Overview'], ['income', 'Income']];
+  state.config.homes.filter(h => !h.closed).forEach(h => t.push(['h:' + h.id, h.name]));
+  state.config.people.filter(p => !p.closed).forEach(p => t.push(['p:' + p.id, p.name]));
+  t.push(['newHouse', 'New house'], ['debts', 'Debts']);
   state.config.custom.forEach(c => t.push(['c:' + c.id, c.name]));
   t.push(['settings', 'Settings']);
   return t;
@@ -405,19 +532,48 @@ function renderTabs() {
 }
 
 /* ---------- building blocks ---------- */
-function listCard({ src = 'm', key, title, hint = '', mode = 'basic', placeholder = 'What for', totalNote = '' }) {
+// a card with rows (name, amount…) and an "Add item" button; close = "homeId|sectionId" shows × to close a home section
+function listCard({ src = 'm', key, title, hint = '', mode = 'basic', placeholder = 'What for', totalNote = '', close = '' }) {
   const items = src === 'm' ? getMonth().lists[key] : state.ledger[key];
   const total = src === 'm' ? sum(items) : items.reduce((s, i) => s + num(i.amount) - num(i.repaid), 0);
   const cls = { basic: '', date: 'with-date', cat: 'with-cat', debt: 'debt', bill: 'with-bill' }[mode];
   const head = mode === 'debt'
-    ? `<div class="colhead row debt"><span>Name</span><span>Amount</span><span>Paid back</span><span>Date</span><span></span></div>`
+    ? `<div class="colhead row debt"><span>Name</span><span>Amount</span><span>Paid back</span><span>Date</span><span></span><span></span></div>`
     : mode === 'bill' ? `<div class="colhead row with-bill"><span>Bill</span><span>Bill for month</span><span style="text-align:right">Amount paid</span><span></span></div>` : '';
-  const rows = items.map(i => rowHtml(src, key, i, mode, cls, placeholder)).join('');
+  // a '#' in the placeholder becomes the row number, e.g. 'Income #' → Income 1, Income 2…
+  const rows = items.map((i, n) => rowHtml(src, key, i, mode, cls, placeholder.replace('#', n + 1))).join('');
+  if (mode === 'debt') return debtCard({ src, key, title, hint, items, total });
   return `<section class="card" data-card="${esc(key)}">
-    <div class="card-head"><h3>${esc(title)}</h3><span class="total num" data-total="${src}:${esc(key)}">${fmt(total)}</span></div>
+    <div class="card-head"><h3>${esc(title)}</h3><span class="total num" data-total="${src}:${esc(key)}">${fmt(total)}</span>${close ? `<button class="del" data-close-sec="${esc(close)}" aria-label="Close section" title="Close section">×</button>` : ''}</div>
     ${hint ? `<p class="hint">${hint}</p>` : ''}${totalNote}
     ${head}<div class="rows">${rows || `<div class="empty">Nothing added yet.</div>`}</div>
     <button class="add" data-add="${src}:${esc(key)}" data-mode="${mode}">Add ${mode === 'debt' ? 'person' : 'item'}</button>
+  </section>`;
+}
+// owe lists: one box per person (entries with the same name, any capitals, are grouped),
+// each with its own total and "Add entry"; editing the name in a box renames all its entries
+const debtName = i => String(i.label || '').trim().toLowerCase();
+const debtLeft = list => list.reduce((s, i) => s + num(i.amount) - num(i.repaid), 0);
+function debtGroups(items) {
+  const groups = new Map();
+  for (const i of items) { const g = debtName(i) || '#' + i.id; (groups.get(g) || groups.set(g, []).get(g)).push(i); }
+  return [...groups.values()];
+}
+function debtCard({ src, key, title, hint, items, total }) {
+  const boxes = debtGroups(items).map(g => {
+    const ids = g.map(i => i.id).join(',');
+    return `<div class="debt-box" data-ids="${esc(ids)}">
+      <div class="debt-head"><input data-debt-name="${src}:${esc(key)}" placeholder="Person's name" value="${esc(g[0].label)}" aria-label="Name">
+        <span class="total num" data-debt-total>${fmt(debtLeft(g))}</span></div>
+      <div class="colhead row debt"><span>Amount</span><span>Paid back</span><span>Date</span><span></span><span></span></div>
+      <div class="rows">${g.map(i => rowHtml(src, key, i, 'debt', 'debt', '')).join('')}</div>
+      <button class="add" data-add="${src}:${esc(key)}" data-mode="debt" data-name="${esc(g[0].label)}">Add entry</button></div>`;
+  }).join('');
+  return `<section class="card" data-card="${esc(key)}" style="grid-column:1/-1">
+    <div class="card-head"><h3>${esc(title)}</h3><span class="total num" data-total="${src}:${esc(key)}">${fmt(total)}</span></div>
+    ${hint ? `<p class="hint">${hint}</p>` : ''}
+    <div class="debt-boxes">${boxes || `<div class="empty">Nothing added yet.</div>`}</div>
+    <button class="add" data-add="${src}:${esc(key)}" data-mode="debt" data-new-person>Add person</button>
   </section>`;
 }
 function rowHtml(src, key, i, mode, cls, placeholder) {
@@ -425,11 +581,24 @@ function rowHtml(src, key, i, mode, cls, placeholder) {
   const amt = (f, ph) => `<input class="amt" data-f="${f}" inputmode="decimal" placeholder="${ph}" value="${esc(i[f])}" aria-label="${ph}">`;
   const date = `<input type="date" data-f="date" value="${esc(i.date)}" aria-label="Date">`;
   const del = `<button class="del" data-del aria-label="Remove">×</button>`;
-  if (mode === 'debt') return `<div class="row debt ${num(i.amount) && num(i.repaid) >= num(i.amount) ? 'paid' : ''}" ${a}>
-      <input data-f="label" placeholder="Name" value="${esc(i.label)}" aria-label="Name">${amt('amount', 'Amount')}${amt('repaid', 'Paid back')}${date}${del}
-      <input class="row-note" data-f="note" placeholder="Note (optional)" value="${esc(i.note)}" aria-label="Note"></div>`;
-  if (mode === 'bill') return `<div class="row with-bill" ${a}><input data-f="label" placeholder="Electricity, gas…" value="${esc(i.label)}" aria-label="Bill">
-      <input type="month" data-f="billFor" value="${esc(i.billFor || state.cur)}" aria-label="Bill for month">${amt('amount', '0')}${del}</div>`;
+  // owe rows: the note box only shows when the row has a note or ✎ was clicked
+  if (mode === 'debt') {
+    const note = i.note || state.notes.has(i.id);
+    return `<div class="row debt ${num(i.amount) && num(i.repaid) >= num(i.amount) ? 'paid' : ''}" ${a}>
+      ${amt('amount', 'Amount')}${amt('repaid', 'Paid back')}${date}
+      ${note ? '<span></span>' : '<button class="del" data-note aria-label="Add note" title="Add note">✎</button>'}${del}
+      ${note ? `<input class="row-note" data-f="note" placeholder="Note" value="${esc(i.note)}" aria-label="Note">` : ''}</div>`;
+  }
+  // bill rows: pick the bill from a dropdown; "Other…" shows a box to type any name
+  if (mode === 'bill') {
+    const known = billType(i.label); // "garbage" still matches Garbage
+    const other = i.label ? !known : state.billOther.has(i.id);
+    const pick = `<select data-billtype aria-label="Bill type"><option value="" ${!i.label && !other ? 'selected' : ''} disabled>Choose bill…</option>
+      ${BILL_TYPES.map(b => `<option ${b === known ? 'selected' : ''}>${b}</option>`).join('')}<option value="__other" ${other ? 'selected' : ''}>Other…</option></select>`;
+    // "Other…" swaps the dropdown for a plain name box; clearing that box brings the dropdown back
+    return `<div class="row with-bill" ${a}><div class="bill-name">${other ? `<input data-f="label" data-billname placeholder="Type bill name" value="${esc(i.label)}" aria-label="Bill name">` : pick}</div>
+      ${billMonthSelect(i.billFor || state.cur)}${amt('amount', '0')}${del}</div>`;
+  }
   if (mode === 'cat') {
     const cats = state.config.cats.includes(i.cat) || !i.cat ? state.config.cats : [...state.config.cats, i.cat];
     return `<div class="row with-cat" ${a}><input data-f="label" placeholder="${placeholder}" value="${esc(i.label)}" aria-label="Item">
@@ -462,15 +631,17 @@ function legend(parts) {
 
 /* ---------- views ---------- */
 const views = {
+  // Overview tab: money in hand + Show/Hide button, colour bar, cards (Income, Spent, Remaining, People owe us, We owe),
+  // last 6 months chart
   overview() {
     const m = getMonth(), c = calc(m), carry = carried(state.cur), end = carry + c.left;
     const parts = groupsFor(m).filter(g => g.value > 0);
-    if (c.edu > 0) parts.push({ key: 'edu', label: 'Education fund', color: 'var(--c-edu)', value: c.edu });
+    if (c.edu > 0) parts.push({ key: 'edu', label: 'Education', color: 'var(--c-edu)', value: c.edu });
     const denom = Math.max(c.income, c.spent + c.edu, 1);
     const flow = parts.map(p => `<span style="width:${p.value / denom * 100}%;background:${p.color}" title="${esc(p.label)}: ${esc(fmt(p.value))}"></span>`).join('');
     const prev = prevSaved(state.cur);
     const owed = state.ledger.lent.reduce((s, i) => s + Math.max(0, num(i.amount) - num(i.repaid)), 0);
-    const target = num(state.config.eduTarget), saved = eduSaved();
+    const weOwe = state.ledger.borrowed.reduce((s, i) => s + Math.max(0, num(i.amount) - num(i.repaid)), 0);
     // trend: last 6 months
     const ks = Array.from({ length: 6 }, (_, i) => shiftMonth(state.cur, i - 5));
     const vals = ks.map(k => state.months[k] && (!state.months[k]._new || k === state.cur) ? calc(state.months[k]).left : null);
@@ -496,16 +667,11 @@ const views = {
       <div class="stats">
         <div class="stat"><small>Income</small><b class="num">${fmt(c.income)}</b></div>
         <div class="stat"><small>Spent</small><b class="num">${fmt(c.spent)}</b></div>
-        <div class="stat"><small>Set aside for education</small><b class="num">${fmt(c.edu)}</b></div>
+        <div class="stat"><small>Remaining</small><b class="num ${c.left < 0 ? 'neg' : ''}">${fmt(c.left)}</b></div>
         <div class="stat"><small>People owe us</small><b class="num">${fmt(owed)}</b></div>
+        <div class="stat"><small>We owe</small><b class="num">${fmt(weOwe)}</b></div>
       </div>
       <div class="grid">
-        <section class="card"><div class="card-head"><h3>${esc(state.config.eduLabel || 'Education fund')}</h3>
-          <span class="total num">${fmt(saved)}${target ? ' of ' + fmt(target) : ''}</span></div>
-          ${target ? `<div class="progress"><span style="width:${Math.min(100, saved / target * 100)}%"></span></div>
-            <p class="hint">${saved >= target ? 'Target reached.' : fmt(target - saved) + ' still needed' + (state.config.eduDue ? ' by ' + esc(new Date(state.config.eduDue).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })) : '') + '.'}</p>`
-            : `<p class="hint">Set a target in the Education fund tab to track progress.</p>`}
-        </section>
         <section class="card"><div class="card-head"><h3>Left over, last 6 months</h3></div>
           <div class="trend"><svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Monthly left over">
             <line x1="0" x2="${W}" y1="75" y2="75" stroke="var(--line)"/>${bars}</svg></div>
@@ -514,47 +680,41 @@ const views = {
   },
   income() {
     return `<h2>Income</h2><p class="lede">Everything that came in this month.</p>${bannerIfNeeded()}
-      <div class="grid">${listCard({ key: 'income', title: 'Income this month', placeholder: 'Source' })}</div>`;
+      <div class="grid">${listCard({ key: 'income', title: 'Income this month', placeholder: 'Income #' })}</div>`;
   },
-  home() {
-    return `<h2>Home</h2><p class="lede">Household spending from the shared income.</p>${bannerIfNeeded()}
+  // a home tab (Home, Old house, or any home added in Settings): its open sections, × closes one,
+  // and the last card adds a section back or a new one (Fuel, Travel, Custom…)
+  house(id) {
+    const h = state.config.homes.find(x => x.id === id && !x.closed);
+    if (!h) { state.tab = 'overview'; return views.overview(); }
+    const open = h.sections.filter(s => !s.closed), used = new Set(open.map(s => s.type));
+    const opts = Object.entries(SECTION_TYPES).filter(([t]) => t === 'custom' || !used.has(t));
+    const field = 'height:40px;border:1px solid var(--line);border-radius:8px;background:var(--field);padding:8px 10px;color:inherit;font:inherit;width:100%;min-width:0';
+    return `<h2>${esc(h.name)}</h2><p class="lede">Household spending from the shared income. Close a section with × if this home doesn't need it.</p>${bannerIfNeeded()}
     <div class="grid">
-      ${listCard({ key: 'rent', title: 'Rent' })}
-      ${listCard({ key: 'bills', title: 'Bills (new house)', mode: 'bill', hint: 'Bills for the house you live in. Pick which month each bill is for. They also show in the New house tab.' })}
-      ${listCard({ key: 'home', title: 'Home expense', hint: 'The regular monthly amount for the house.' })}
-      ${listCard({ key: 'homeExtra', title: 'Extra home expense', mode: 'date', hint: 'Anything given on top of the regular amount this month.' })}
-      ${listCard({ key: 'pocket', title: 'Pocket money', placeholder: 'Name', hint: 'Monthly pocket money for your sisters.' })}
-      ${listCard({ key: 'donation', title: 'Donation', mode: 'date', placeholder: 'To whom / what for' })}
-      ${listCard({ key: 'unexpected', title: 'Unexpected purchases', mode: 'date', hint: 'Repairs, emergencies, one-off buys.' })}
-    </div>`;
-  },
-  allowance() {
-    const m = getMonth();
-    return `<h2>My allowance</h2><p class="lede">Your share of the money and where it actually goes. The allowance amount counts as spending in the main sheet; the items below just break it down.</p>${bannerIfNeeded()}
-    <div class="grid">
-      <section class="card">${scalar('m.allowance', 'Allowance this month', m.allowance)}
-        <div data-live="allowanceSummary">${liveRenderers.allowanceSummary()}</div></section>
-      ${listCard({ key: 'myItems', title: 'Where it went', mode: 'cat' })}
-      ${listCard({ src: 'l', key: 'owedToMe', title: 'Others owe me', mode: 'debt', hint: 'Personal money you lent. Not tied to a month.' })}
-      ${listCard({ src: 'l', key: 'iOwe', title: 'I owe others', mode: 'debt', hint: 'Personal money you need to pay back.' })}
-    </div>`;
-  },
-  oldHouse() {
-    const ob = state.oldBills;
-    const end = [monthKey(new Date()), state.cur, ob.start].sort().pop();
-    const cols = Array.from({ length: monthDiff(ob.start, end) + 1 }, (_, i) => shiftMonth(ob.start, i));
-    const table = `<div class="bill-grid ob"><table><thead><tr><th>Bill</th>${cols.map(c => `<th>${esc(monthLabel(c, true))} ${c.slice(2, 4)}</th>`).join('')}<th></th></tr></thead><tbody>
-      ${ob.bills.map(b => `<tr><td><input data-billname="${esc(b.id)}" value="${esc(b.name)}" aria-label="Bill name"></td>${cols.map(c => { const cell = (ob.cells[b.id] || {})[c]; return `<td><input class="amt ${cell ? 'filled' : ''} ${cell && cell.skip ? 'skip' : ''}" inputmode="decimal" placeholder="—" data-cell="${esc(b.id)}|${c}" value="${esc(cell ? cell.amount : '')}" aria-label="${esc(b.name)} bill for ${esc(monthLabel(c))}"></td>`; }).join('')}
-        <td><button class="del" data-delbill="${esc(b.id)}" aria-label="Remove bill">×</button></td></tr>`).join('')}
-      </tbody></table></div>`;
-    return `<h2>Old house</h2><p class="lede">Your own house. In the table, each box is one bill for one month. Type what you paid for that month's bill and leave it empty if it's not paid yet. All-time total: <b class="num" data-total="all:oldHouse">${fmt(oldGridTotal() + savedMonths().concat(state.cur).filter((v, i, a) => a.indexOf(v) === i).reduce((s, k) => s + sum(getMonth(k).lists.oldHouse), 0))}</b></p>
-      <section class="card" style="margin-bottom:16px"><div class="card-head"><h3>Monthly bills</h3></div>
-        <div class="field" style="max-width:220px"><label for="obStart">Track from</label><input id="obStart" type="month" data-scalar="o.start" value="${esc(ob.start)}"></div>
-        ${table}
-        <div class="sec-row" style="margin-top:12px;grid-template-columns:1fr auto"><input id="newBill" placeholder="Add another bill, e.g. Property tax" style="height:40px;border:1px solid var(--line);border-radius:8px;background:var(--field);padding:8px 10px"><button class="btn primary" id="addBill">Add bill</button></div>
+      ${open.map(s => { const t = sectionType(s); return listCard({ key: s.id, title: s.title || t.title, mode: t.mode, placeholder: t.placeholder, hint: t.hint, close: h.id + '|' + s.id }); }).join('')}
+      <section class="card"><h3 style="margin-bottom:8px">Add section</h3>
+        <p class="hint">Pick one from the list, or choose Custom… and type a name.</p>
+        <div class="sec-row" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto">
+          <select id="secType" aria-label="Section" style="${field}">${opts.map(([t, x]) => `<option value="${t}">${esc(x.title)}</option>`).join('')}</select>
+          <input id="secName" placeholder="Name (optional)" aria-label="Section name" style="${field}">
+          <button class="btn primary" data-add-sec="${esc(h.id)}">Add</button></div>
       </section>
-      <div class="grid"><section class="card" data-live="oldPaid">${liveRenderers.oldPaid()}</section>
-      ${listCard({ key: 'oldHouse', title: 'Other costs in ' + monthLabel(state.cur), mode: 'date', hint: 'Repairs, maintenance, anything that is not a monthly bill.' })}</div>`;
+    </div>`;
+  },
+  // a personal expenditure tab (My allowance, or any added in Settings): monthly amount, expenses, owe lists
+  person(id) {
+    const p = state.config.people.find(x => x.id === id && !x.closed);
+    if (!p) { state.tab = 'overview'; return views.overview(); }
+    const m = getMonth(), k = personKeys(p);
+    return `<h2>${esc(p.name)}</h2><p class="lede">Personal spending. The amount for this month counts as spending in the main sheet; the expenses below show where it went.</p>${bannerIfNeeded()}
+    <div class="grid">
+      <section class="card">${scalar('m.' + k.amount, 'Amount for this month', m[k.amount])}
+        <div data-live="personSummary:${esc(p.id)}">${liveRenderers.personSummary(p.id)}</div></section>
+      ${listCard({ key: k.items, title: 'Expenses', mode: 'cat' })}
+      ${listCard({ src: 'l', key: k.owed, title: 'Others owe me', mode: 'debt', hint: 'Personal money lent. Not tied to a month.' })}
+      ${listCard({ src: 'l', key: k.owe, title: 'I owe others', mode: 'debt', hint: 'Personal money to pay back.' })}
+    </div>`;
   },
   newHouse() {
     return `<h2>New house</h2><p class="lede">The house you're living in now. Rent stays in the Home tab. Furniture and setup, all-time total: <b class="num" data-live="newHouseTotal">${liveRenderers.newHouseTotal()}</b></p>${bannerIfNeeded()}
@@ -563,24 +723,11 @@ const views = {
       <section class="card"><div class="card-head"><h3>Bill history</h3></div><p class="hint">Which month's bills are paid. A dash means nothing recorded yet.</p><div data-live="newGrid">${liveRenderers.newGrid()}</div></section>
       ${listCard({ key: 'newHouse', title: 'Furniture & setup (reference only)', mode: 'date', placeholder: 'Item', hint: 'Just a record of what you bought for the house. It does not cut from your monthly amount. Money that should come out of the month goes in Extra home expense in the Home tab.' })}</div>`;
   },
-  edu() {
-    const m = getMonth();
-    return `<h2>${esc(state.config.eduLabel || 'Education fund')}</h2><p class="lede">Money set aside each month is taken out of what's left, so it can't be spent by accident.</p>
-    <div class="grid">
-      <section class="card">
-        ${scalar('m.edu', 'Set aside in ' + monthLabel(state.cur), m.edu)}
-        <div data-live="eduSummary">${liveRenderers.eduSummary()}</div>
-      </section>
-      <section class="card"><h3 style="margin-bottom:12px">Goal</h3>
-        ${scalar('c.eduLabel', 'Name', state.config.eduLabel, { text: true })}
-        <div class="field-row">${scalar('c.eduTarget', 'Target amount', state.config.eduTarget)}${scalar('c.eduDue', 'Due date', state.config.eduDue, { type: 'date' })}</div>
-        ${scalar('c.eduPaid', 'Already paid out of the fund', state.config.eduPaid)}
-      </section>
-    </div>`;
-  },
+  // Debts tab: household money lent to people and money borrowed from people (not tied to a month)
   debts() {
-    return `<h2>Debts</h2><p class="lede">Money lent from the household income and what's been paid back. Not tied to a month.</p>
-      <div class="grid">${listCard({ src: 'l', key: 'lent', title: 'People who owe us', mode: 'debt' })}</div>`;
+    return `<h2>Debts</h2><p class="lede">Household money lent or borrowed, and what's been paid back. Not tied to a month.</p>
+      <div class="grid">${listCard({ src: 'l', key: 'lent', title: 'People who owe us', mode: 'debt', hint: 'Money we lent from the household income.' })}
+        ${listCard({ src: 'l', key: 'borrowed', title: 'Money we borrowed', mode: 'debt', hint: 'Money we took from people and need to pay back.' })}</div>`;
   },
   custom(id) {
     const c = state.config.custom.find(x => x.id === id);
@@ -592,6 +739,20 @@ const views = {
   settings() {
     return `<h2>Settings</h2><p class="lede">Add your own sections, set your starting balance, and keep a backup.</p>
     <div class="grid">
+      <section class="card"><h3 style="margin-bottom:8px">Your homes</h3>
+        <p class="hint">Each home gets its own tab with the usual sections (rent, bills, home expense…). Close the ones a home doesn't need from its tab.</p>
+        ${state.config.homes.filter(h => !h.closed).map(h => `<div class="sec-row" style="grid-template-columns:1fr auto"><input data-rename-home="${esc(h.id)}" value="${esc(h.name)}" aria-label="Home name" style="height:40px;border:1px solid var(--line);border-radius:8px;background:var(--field);padding:8px 10px">
+          <button class="del" data-remove-home="${esc(h.id)}" aria-label="Remove home">×</button></div>`).join('') || '<p class="empty">No homes yet.</p>'}
+        <div class="sec-row" style="margin-top:12px;grid-template-columns:1fr auto"><input id="newHome" placeholder="New home name, e.g. Village house" style="height:40px;border:1px solid var(--line);border-radius:8px;background:var(--field);padding:8px 10px">
+          <button class="btn primary" id="addHome">Add home</button></div>
+      </section>
+      <section class="card"><h3 style="margin-bottom:8px">Personal expenditure</h3>
+        <p class="hint">Each one gets its own tab with a monthly amount, expenses, and who owes whom. For example "My allowance" or "Person 1 expense".</p>
+        ${state.config.people.filter(p => !p.closed).map(p => `<div class="sec-row" style="grid-template-columns:1fr auto"><input data-rename-person="${esc(p.id)}" value="${esc(p.name)}" aria-label="Name" style="height:40px;border:1px solid var(--line);border-radius:8px;background:var(--field);padding:8px 10px">
+          <button class="del" data-remove-person="${esc(p.id)}" aria-label="Remove">×</button></div>`).join('') || '<p class="empty">None yet.</p>'}
+        <div class="sec-row" style="margin-top:12px;grid-template-columns:1fr auto"><input id="newPerson" placeholder="Name, e.g. Person 1 expense" style="height:40px;border:1px solid var(--line);border-radius:8px;background:var(--field);padding:8px 10px">
+          <button class="btn primary" id="addPerson">Add</button></div>
+      </section>
       <section class="card"><h3 style="margin-bottom:8px">Your sections</h3>
         <p class="hint">Create a new section for anything else you want to track, like a car, a wedding or a business.</p>
         ${state.config.custom.map(c => `<div class="sec-row"><input data-rename="${esc(c.id)}" value="${esc(c.name)}" aria-label="Section name" style="height:40px;border:1px solid var(--line);border-radius:8px;background:var(--field);padding:8px 10px">
@@ -635,43 +796,23 @@ function billGrid(key) {
   return `<div class="bill-grid"><table><thead><tr><th>Bill</th>${cols.map(c => `<th class="${c === state.cur ? 'cur' : ''}">${esc(monthLabel(c, true))}</th>`).join('')}</tr></thead><tbody>${[...rows.values()].map(r => `<tr><td>${esc(r.name)}</td>${cols.map(c => { const x = r.cells[c]; return x ? `<td class="paid-cell num ${c === state.cur ? 'cur' : ''}">${fmt(x.amt)}</td>` : `<td class="miss ${c === state.cur ? 'cur' : ''}">—</td>`; }).join('')}</tr>`).join('')}</tbody></table></div>`;
 }
 const liveRenderers = {
-  oldPaid() {
-    const ob = state.oldBills, lines = [];
-    for (const b of ob.bills) for (const [bm, c] of Object.entries(ob.cells[b.id] || {})) if (c.paidIn === state.cur && num(c.amount)) lines.push({ label: b.name + ' (' + monthLabel(bm, true) + ' ' + bm.slice(0, 4) + ')', amt: num(c.amount), ref: b.id + '|' + bm, skip: !!c.skip });
-    lines.sort((a, b) => a.ref.split('|')[1] < b.ref.split('|')[1] ? -1 : 1);
-    const t = lines.filter(l => !l.skip).reduce((s, l) => s + l.amt, 0);
-    return `<div class="card-head"><h3>Bills paid in ${esc(monthLabel(state.cur))}</h3><span class="total num">${fmt(t)}</span></div>
-      <p class="hint">Bills you fill in while viewing ${esc(monthLabel(state.cur))} count as its spending. Untick a bill to keep it as a record only, for example one paid before you started tracking.</p>
-      ${lines.map(l => `<div class="split ${l.skip ? 'paid' : ''}"><label class="check"><input type="checkbox" data-skip="${esc(l.ref)}" ${l.skip ? '' : 'checked'}> ${esc(l.label)}${l.skip ? ' <span class="badge">Record only</span>' : ''}</label><b class="num">${fmt(l.amt)}</b></div>`).join('') || '<p class="empty">None yet.</p>'}`;
-  },
   newGrid() { return billGrid('bills'); },
-  allowanceSummary() {
-    const m = getMonth(), spent = sum(m.lists.myItems), left = num(m.allowance) - spent;
+  personSummary(id) {
+    const p = state.config.people.find(x => x.id === id), k = personKeys(p), m = getMonth(), items = m.lists[k.items];
+    const spent = sum(items), left = num(m[k.amount]) - spent;
     const by = {};
-    m.lists.myItems.forEach(i => { const c = i.cat || 'Other'; by[c] = (by[c] || 0) + num(i.amount); });
+    items.forEach(i => { const c = i.cat || 'Other'; by[c] = (by[c] || 0) + num(i.amount); });
     const parts = Object.entries(by).sort((a, b) => b[1] - a[1]).map(([label, value], i) => ({ label, value, color: CAT_COLORS[i % CAT_COLORS.length] }));
-    return `<div class="split"><span>Spent from allowance</span><b class="num">${fmt(spent)}</b></div>
+    return `<div class="split"><span>Spent</span><b class="num">${fmt(spent)}</b></div>
       <div class="split"><span>Remaining</span><b class="num ${left < 0 ? 'neg' : 'pos'}">${fmt(left)}</b></div>
       <div class="chart-wrap" style="margin-top:14px">${donut(parts)}<div style="flex:1;min-width:180px">${legend(parts)}</div></div>`;
-  },
-  eduSummary() {
-    const target = num(state.config.eduTarget), saved = eduSaved();
-    let monthsLeft = null;
-    if (state.config.eduDue) { const d = new Date(state.config.eduDue), [y, mo] = state.cur.split('-').map(Number); monthsLeft = (d.getFullYear() - y) * 12 + (d.getMonth() + 1 - mo); }
-    const need = target - saved;
-    const hist = Object.entries(state.months).filter(([k, m]) => num(m.edu) && (!m._new || k === state.cur)).sort();
-    return `${target ? `<div class="progress"><span style="width:${Math.min(100, saved / target * 100)}%"></span></div>` : ''}
-      <div class="split"><span>Saved so far</span><b class="num">${fmt(saved)}</b></div>
-      ${target ? `<div class="split"><span>Still needed</span><b class="num ${need > 0 ? '' : 'pos'}">${fmt(Math.max(0, need))}</b></div>` : ''}
-      ${target && monthsLeft !== null && need > 0 ? `<div class="split"><span>${monthsLeft > 0 ? `Per month for the next ${monthsLeft} month${monthsLeft > 1 ? 's' : ''}` : 'Due date has passed'}</span><b class="num">${monthsLeft > 0 ? fmt(need / monthsLeft) : ''}</b></div>` : ''}
-      ${hist.length ? `<p class="hint" style="margin-top:12px">${hist.map(([k, m]) => esc(monthLabel(k)) + ': ' + fmt(num(m.edu))).join('<br>')}</p>` : ''}`;
   },
   newHouseTotal() {
     return fmt(savedMonths().concat(state.cur).filter((v, i, a) => a.indexOf(v) === i).reduce((s, k) => s + sum(getMonth(k).lists.newHouse), 0));
   }
 };
 function copyBanner(m) {
-  return `<div class="banner"><p>${esc(monthLabel(state.cur))} started with ${esc(monthLabel(m._from))}’s regular amounts (income, rent, bills, home, pocket money, donation, allowance). Change anything that’s different this month. Your ${esc(monthLabel(m._from, true))} data is still there: use ‹ at the top.</p>
+  return `<div class="banner"><p>${esc(monthLabel(state.cur))} started with ${esc(monthLabel(m._from))}’s regular amounts (income, allowance, and each home's rent, bills, home expense, pocket money, donation, education). Change anything that’s different this month. Your ${esc(monthLabel(m._from, true))} data is still there: use ‹ at the top.</p>
     <button class="btn primary" data-keep>Keep these</button><button class="btn" data-clear>Start empty instead</button></div>`;
 }
 function bannerIfNeeded() { const m = getMonth(); return m._new && m._from ? copyBanner(m) : ''; }
@@ -680,16 +821,15 @@ function render() {
   $('#monthLabel').textContent = monthLabel(state.cur);
   renderTabs();
   const t = state.tab;
-  $('#main').innerHTML = t.startsWith('c:') ? views.custom(t.slice(2)) : (views[t] || views.overview)();
+  $('#main').innerHTML = t.startsWith('c:') ? views.custom(t.slice(2)) : t.startsWith('h:') ? views.house(t.slice(2)) : t.startsWith('p:') ? views.person(t.slice(2)) : (views[t] || views.overview)();
 }
 function refreshLive() {
   document.querySelectorAll('[data-total]').forEach(el => {
     const [src, key] = el.dataset.total.split(':');
     if (src === 'm') el.textContent = fmt(sum(getMonth().lists[key]));
     else if (src === 'l') el.textContent = fmt(state.ledger[key].reduce((s, i) => s + num(i.amount) - num(i.repaid), 0));
-    else if (src === 'all') el.textContent = fmt((key === 'oldHouse' ? oldGridTotal() : 0) + savedMonths().concat(state.cur).filter((v, i, a) => a.indexOf(v) === i).reduce((s, k) => s + sum(getMonth(k).lists[key]), 0));
   });
-  document.querySelectorAll('[data-live]').forEach(el => { el.innerHTML = liveRenderers[el.dataset.live](); });
+  document.querySelectorAll('[data-live]').forEach(el => { const [name, arg] = el.dataset.live.split(':'); el.innerHTML = liveRenderers[name](arg); });
 }
 
 /* ---------- events ---------- */
@@ -701,32 +841,57 @@ function rowTarget(el) {
 }
 function save(src) { src === 'm' ? touchMonth() : markDirty('ledger'); }
 
+// leaving an empty "Other" bill name box shows the Bills dropdown again
+document.addEventListener('focusout', e => {
+  const el = e.target;
+  if (!('billname' in el.dataset) || el.value.trim()) return;
+  const t = rowTarget(el); if (!t || !t.item) return;
+  state.billOther.delete(t.item.id);
+  // swap just this cell (not a full render) so a click elsewhere in the row still works
+  const tmp = document.createElement('div');
+  tmp.innerHTML = rowHtml(t.src, t.key, t.item, 'bill', 'with-bill', '');
+  el.closest('.bill-name').replaceWith(tmp.querySelector('.bill-name'));
+});
 document.addEventListener('input', e => {
   const el = e.target;
+  if (el.dataset.debtName) { // name at the top of a person's box: rename all their entries
+    const [src, key] = el.dataset.debtName.split(':');
+    const box = el.closest('.debt-box'), ids = box.dataset.ids.split(',');
+    for (const i of state.ledger[key]) if (ids.includes(i.id)) i.label = el.value;
+    box.querySelector('[data-name]')?.setAttribute('data-name', el.value);
+    save(src); return;
+  }
+  if ('billtype' in el.dataset) { // Bills dropdown: a known bill sets the name, "Other…" opens a name box
+    const t = rowTarget(el); if (!t || !t.item) return;
+    const isOther = el.value === '__other';
+    if (isOther) state.billOther.add(t.item.id); else state.billOther.delete(t.item.id);
+    t.item.label = isOther ? '' : el.value; save(t.src); refreshLive();
+    const y = window.scrollY; render(); window.scrollTo(0, y);
+    if (isOther) $(`.row[data-id="${t.item.id}"] input[data-f="label"]`)?.focus();
+    return;
+  }
   if (el.dataset.f) {
     const t = rowTarget(el); if (!t || !t.item) return;
     t.item[el.dataset.f] = el.value; save(t.src);
     if (t.src === 'l') t.row.classList.toggle('paid', num(t.item.amount) > 0 && num(t.item.repaid) >= num(t.item.amount));
+    const box = el.closest('.debt-box'); // keep the person's own total up to date
+    if (box) { const ids = box.dataset.ids.split(','); box.querySelector('[data-debt-total]').textContent = fmt(debtLeft(t.list.filter(i => ids.includes(i.id)))); }
     refreshLive(); return;
   }
   if (el.dataset.scalar) {
     const [scope, field] = el.dataset.scalar.split('.');
-    if (scope === 'o') return;
     if (scope === 'm') { getMonth()[field] = el.value; touchMonth(); }
     else { state.config[field] = el.value; markDirty('config'); }
     refreshLive(); return;
   }
-  if (el.dataset.cell) {
-    const [bid, bm] = el.dataset.cell.split('|'), cells = (state.oldBills.cells[bid] ||= {});
-    if (!String(el.value).trim()) delete cells[bm];
-    else if (cells[bm]) cells[bm].amount = el.value;
-    else { cells[bm] = { amount: el.value, paidIn: state.cur }; if (getMonth()._new) touchMonth(); }
-    el.classList.toggle('filled', !!cells[bm]);
-    markDirty('oldBills'); refreshLive(); return;
+  if (el.dataset.renamePerson) {
+    const p = state.config.people.find(x => x.id === el.dataset.renamePerson);
+    if (p) { p.name = el.value || 'Untitled'; markDirty('config'); renderTabs(); }
+    return;
   }
-  if (el.dataset.billname) {
-    const b = state.oldBills.bills.find(x => x.id === el.dataset.billname);
-    if (b) { b.name = el.value; markDirty('oldBills'); }
+  if (el.dataset.renameHome) {
+    const h = state.config.homes.find(x => x.id === el.dataset.renameHome);
+    if (h) { h.name = el.value || 'Untitled'; markDirty('config'); renderTabs(); }
     return;
   }
   if (el.dataset.rename) {
@@ -746,22 +911,19 @@ document.addEventListener('change', e => {
     if (c) { c.counts = el.checked; markDirty('config'); if (state.tab.startsWith('c:')) render(); }
   }
   if (el.id === 'importFile' && el.files[0]) importBackup(el.files[0]);
-  if (el.dataset.skip) {
-    const [bid, bm] = el.dataset.skip.split('|'), c = (state.oldBills.cells[bid] || {})[bm];
-    if (c) { c.skip = !el.checked; markDirty('oldBills'); const inp = document.querySelector(`[data-cell="${bid}|${bm}"]`); if (inp) inp.classList.toggle('skip', c.skip); refreshLive(); }
-  }
-  if (el.dataset.scalar === 'o.start' && /^\d{4}-\d{2}$/.test(el.value)) { state.oldBills.start = el.value; markDirty('oldBills'); render(); }
 });
 document.addEventListener('click', e => {
   const el = e.target.closest('button'); if (!el) return;
-  if (el.id === 'prev' || el.id === 'next') {
+  if (el.id === 'saveBtn') { saveNow(); return; }
+  if (el.id === 'discardBtn') { discardChanges(); return; }
+  if (el.id === 'prev' || el.id === 'next') { // month arrows ‹ ›
     state.cur = shiftMonth(state.cur, el.id === 'prev' ? -1 : 1);
     if (state.months[state.cur] && state.months[state.cur]._new) delete state.months[state.cur]; // rebuild from the latest saved month
     render(); return;
   }
   if ('keep' in el.dataset) { const m = getMonth(); delete m._from; touchMonth(); render(); return; }
   if ('clear' in el.dataset) {
-    const m = getMonth(); m.lists = seedLists(); m.allowance = ''; m.edu = ''; delete m._from;
+    const m = getMonth(); m.lists = seedLists(); copyAmounts({}, m); m.edu = ''; delete m._from;
     touchMonth(); render(); return;
   }
   if (el.dataset.tab) {
@@ -776,9 +938,11 @@ document.addEventListener('click', e => {
     if (el.dataset.mode === 'date' || el.dataset.mode === 'cat' || el.dataset.mode === 'debt') item.date = new Date().toISOString().slice(0, 10);
     if (el.dataset.mode === 'cat') item.cat = state.config.cats[0];
     if (el.dataset.mode === 'bill') item.billFor = state.cur;
+    if (el.dataset.name) item.label = el.dataset.name; // "Add entry" in a person's box
     list.push(item); save(src);
     const y = window.scrollY; render(); window.scrollTo(0, y);
-    $(`.row[data-id="${item.id}"] input`)?.focus();
+    if ('newPerson' in el.dataset) $(`.debt-box[data-ids="${item.id}"] input[data-debt-name]`)?.focus();
+    else $(`.row[data-id="${item.id}"] input`)?.focus();
     return;
   }
   if ('del' in el.dataset) {
@@ -789,8 +953,8 @@ document.addEventListener('click', e => {
   if (el.dataset.copy) {
     const from = state.months[el.dataset.copy], m = getMonth();
     const gap = monthDiff(el.dataset.copy, state.cur);
-    for (const k of RECURRING) m.lists[k] = (from.lists[k] || []).map(i => ({ ...i, id: rid(), ...(i.billFor ? { billFor: shiftMonth(i.billFor, gap) } : {}) }));
-    m.allowance = from.allowance; m.edu = from.edu;
+    for (const k of recurringKeys()) m.lists[k] = (from.lists[k] || []).map(i => ({ ...i, id: rid(), ...(i.billFor ? { billFor: shiftMonth(i.billFor, gap) } : {}) }));
+    copyAmounts(from, m);
     touchMonth(); render(); return;
   }
   if (el.id === 'addSection') {
@@ -806,21 +970,54 @@ document.addEventListener('click', e => {
     }
     return;
   }
-  if (el.id === 'addBill') {
-    const name = $('#newBill').value.trim(); if (!name) { $('#newBill').focus(); return; }
-    state.oldBills.bills.push({ id: 'b-' + rid(), name }); markDirty('oldBills'); render(); return;
+  if (el.id === 'addPerson') { // Settings → Personal expenditure → Add: new personal tab
+    const name = $('#newPerson').value.trim(); if (!name) { $('#newPerson').focus(); return; }
+    const p = { id: 'p' + rid(), name }, k = personKeys(p);
+    state.config.people.push(p); state.ledger[k.owed] = []; state.ledger[k.owe] = [];
+    markDirty('config'); markDirty('ledger'); state.tab = 'p:' + p.id; render(); window.scrollTo(0, 0); return;
   }
-  if (el.dataset.delbill) {
-    const b = state.oldBills.bills.find(x => x.id === el.dataset.delbill);
-    if (b && confirm(`Remove "${b.name}" and all its amounts?`)) {
-      state.oldBills.bills = state.oldBills.bills.filter(x => x !== b); delete state.oldBills.cells[b.id];
-      markDirty('oldBills'); render();
+  if (el.dataset.removePerson) { // × next to a personal tab in Settings: hides it, past amounts still count
+    const p = state.config.people.find(x => x.id === el.dataset.removePerson);
+    if (p && confirm(`Remove the "${p.name}" tab? Amounts already entered still count in your totals.`)) { p.closed = true; markDirty('config'); render(); }
+    return;
+  }
+  if ('note' in el.dataset) { // ✎ on an owe row: show its note box
+    const t = rowTarget(el); if (!t) return;
+    state.notes.add(t.item.id);
+    const y = window.scrollY; render(); window.scrollTo(0, y);
+    $(`.row[data-id="${t.item.id}"] .row-note`)?.focus(); return;
+  }
+  if (el.id === 'addHome') { // Settings → Add home: new tab with the full template
+    const name = $('#newHome').value.trim(); if (!name) { $('#newHome').focus(); return; }
+    const id = 'h' + rid();
+    state.config.homes.push({ id, name, sections: HOME_TEMPLATE.map(t => ({ id: id + '_' + t, type: t })) });
+    markDirty('config'); state.tab = 'h:' + id; render(); window.scrollTo(0, 0); return;
+  }
+  if (el.dataset.removeHome) { // × next to a home in Settings: hides its tab, past amounts still count
+    const h = state.config.homes.find(x => x.id === el.dataset.removeHome);
+    if (h && confirm(`Remove the "${h.name}" tab? Amounts already entered still count in your totals.`)) { h.closed = true; markDirty('config'); render(); }
+    return;
+  }
+  if (el.dataset.closeSec) { // × on a home section: hides it, past amounts still count
+    const [hid, sid] = el.dataset.closeSec.split('|');
+    const s = state.config.homes.find(h => h.id === hid)?.sections.find(x => x.id === sid);
+    if (s && confirm(`Close the "${s.title || sectionType(s).title}" section? Amounts already entered still count in your totals. You can add it back later.`)) {
+      s.closed = true; markDirty('config'); const y = window.scrollY; render(); window.scrollTo(0, y);
     }
     return;
   }
-  if (el.id === 'hideBtn') {
+  if (el.dataset.addSec) { // "Add section" card on a home tab; a closed section of the same kind comes back with its amounts
+    const h = state.config.homes.find(x => x.id === el.dataset.addSec); if (!h) return;
+    const type = $('#secType').value, name = $('#secName').value.trim();
+    if (type === 'custom' && !name) { $('#secName').focus(); return; }
+    let s = type === 'custom' ? null : h.sections.find(x => x.type === type);
+    if (s) s.closed = false;
+    else h.sections.push(s = { id: h.id + '_' + (type === 'custom' ? rid() : type), type });
+    if (name) s.title = name;
+    markDirty('config'); render(); return;
+  }
+  if (el.id === 'hideBtn') { // Show/Hide amounts button; not remembered, the app always opens hidden
     state.hide = !state.hide;
-    try { localStorage.setItem('bs-hide', state.hide ? '1' : '0'); } catch (e) {}
     render(); return;
   }
   if (el.id === 'signInBtn') {
@@ -862,7 +1059,7 @@ async function importBackup(file) {
     for (const [id, b] of Object.entries(docs)) if (id.startsWith('m-')) merged[id] = b;
     applyDocs(merged);
     Object.keys(merged).forEach(id => dirty.add(id));
-    markDirty('config'); render(); msg.textContent = 'Backup restored.';
+    saveNow(); render(); // already confirmed above, so save straight away msg.textContent = 'Backup restored.';
   } catch (e) { msg.textContent = 'That file isn\'t a balance sheet backup.'; }
   $('#importFile').value = '';
 }
@@ -873,6 +1070,10 @@ document.addEventListener('visibilitychange', async () => {
   if (document.activeElement && document.activeElement.matches('input,select')) return;
   try { applyDocs(await store.loadAll()); render(); } catch (e) {}
 });
+
+/* ---------- closing the page ---------- */
+// unsaved edits are NOT saved on close; the browser asks "Leave site?" so they aren't lost by accident
+window.addEventListener('beforeunload', e => { if (dirty.size || flushing) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---------- start ---------- */
 let installEvt = null;
@@ -893,7 +1094,7 @@ function signInScreen(msg) {
   catch (e) { store.kind = 'local'; setStatus('Sync failed to start', true); }
   if (store.kind === 'signin') { signInScreen(); return; }
   try { applyDocs(await store.loadAll()); }
-  catch (e) { applyDocs({}); setStatus('Could not load', true); }
+  catch (e) { applyDocs({}); dirty.clear(); clearTimeout(saveTimer); setStatus('Could not load', true); } // never save the empty defaults over real data
   if (!$('#status').classList.contains('err')) setStatus(store.kind === 'cloud' ? 'Synced' : 'This device only');
   render();
 })();
