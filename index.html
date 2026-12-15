@@ -397,6 +397,7 @@ const store = {
   },
   async signIn() {
     const p = new this.authMod.GoogleAuthProvider();
+    p.setCustomParameters({ prompt: 'select_account' }); // always show Google's account chooser, so another person can sign in
     try { await this.authMod.signInWithPopup(this.auth, p); location.reload(); }
     catch (e) {
       if (e && (e.code === 'auth/popup-blocked' || e.code === 'auth/operation-not-supported-in-this-environment')) return this.authMod.signInWithRedirect(this.auth, p);
