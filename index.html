@@ -288,11 +288,11 @@ const SECTION_TYPES = {
 };
 // sections every new home starts with
 const HOME_TEMPLATE = ['rent', 'bills', 'home', 'homeExtra', 'pocket', 'donation', 'unexpected', 'edu'];
-// every section of every home, including closed ones (their past amounts still count)
+// every section of every home, including removed ones (kept in the data, but they don't count)
 const homeSections = () => state.config.homes.flatMap(h => h.sections);
-// sections that count in the Overview totals and Money in hand: homes with "Show on Overview" ticked
-// (Settings → Your homes); an unticked home keeps its own tab but doesn't take money from the main sheet
-const countedSections = () => state.config.homes.filter(h => !h.offOverview).flatMap(h => h.sections);
+// sections that count in the Overview totals and Money in hand: open sections of open homes with
+// "Show on Overview" ticked (Settings → Your homes). Anything removed with × stops counting everywhere.
+const countedSections = () => state.config.homes.filter(h => !h.closed && !h.offOverview).flatMap(h => h.sections.filter(s => !s.closed));
 const sectionType = s => SECTION_TYPES[s.type] || SECTION_TYPES.custom;
 // lists copied into a new month: income plus the open "recurring" sections (rent, bills…)
 const recurringKeys = () => ['income', ...homeSections().filter(s => !s.closed && sectionType(s).recurring).map(s => s.id)];
@@ -346,8 +346,8 @@ function groupsFor(m) {
     g.value += sumIn(L[s.id], m.month); by.set(key, g);
   }
   const g = [...by.values()];
-  // each personal tab's monthly amount counts as spending (closed ones too, for past months)
-  for (const p of state.config.people) g.push({ key: 'p:' + p.id, label: p.name, color: 'var(--c-allowance)', value: num(m[personKeys(p).amount]) });
+  // each open personal tab's monthly amount counts as spending (removed tabs don't)
+  for (const p of state.config.people.filter(p => !p.closed)) g.push({ key: 'p:' + p.id, label: p.name, color: 'var(--c-allowance)', value: num(m[personKeys(p).amount]) });
   state.config.custom.filter(c => c.counts).forEach(c => g.push({ key: c.id, label: c.name, color: 'var(--c-custom)', value: sumIn(L[c.id], m.month) }));
   return g;
 }
@@ -761,6 +761,7 @@ const views = {
         ${state.config.homes.filter(h => !h.closed).map(h => `<div class="sec-row" style="grid-template-columns:1fr auto auto"><input data-rename-home="${esc(h.id)}" value="${esc(h.name)}" aria-label="Home name" style="height:40px;border:1px solid var(--line);border-radius:8px;background:var(--field);padding:8px 10px">
           <label class="check" title="Count this home's spending in the Overview and Money in hand"><input type="checkbox" data-home-overview="${esc(h.id)}" ${h.offOverview ? '' : 'checked'}> Show on Overview</label>
           <button class="del" data-remove-home="${esc(h.id)}" aria-label="Remove home">×</button></div>`).join('') || '<p class="empty">No homes yet.</p>'}
+        ${state.config.homes.some(h => h.closed) ? `<p class="hint" style="margin-top:12px">Removed homes (not counted):</p>${state.config.homes.filter(h => h.closed).map(h => `<div class="sec-row" style="grid-template-columns:1fr auto"><span>${esc(h.name)}</span><button class="btn" data-restore-home="${esc(h.id)}">Restore</button></div>`).join('')}` : ''}
         <div class="sec-row" style="margin-top:12px;grid-template-columns:1fr auto"><input id="newHome" placeholder="New home name, e.g. Village house" style="height:40px;border:1px solid var(--line);border-radius:8px;background:var(--field);padding:8px 10px">
           <button class="btn primary" id="addHome">Add home</button></div>
       </section>
@@ -1003,7 +1004,7 @@ document.addEventListener('click', e => {
   }
   if (el.dataset.removePerson) { // × next to a personal tab in Settings: hides it, past amounts still count
     const p = state.config.people.find(x => x.id === el.dataset.removePerson);
-    if (p && confirm(`Remove the "${p.name}" tab? Amounts already entered still count in your totals.`)) { p.closed = true; markDirty('config'); render(); }
+    if (p && confirm(`Remove the "${p.name}" tab? Its amounts will no longer count in your totals.`)) { p.closed = true; markDirty('config'); render(); }
     return;
   }
   if ('note' in el.dataset) { // ✎ on an owe row: show its note box
@@ -1020,24 +1021,28 @@ document.addEventListener('click', e => {
   }
   if (el.dataset.removeHome) { // × next to a home in Settings: hides its tab, past amounts still count
     const h = state.config.homes.find(x => x.id === el.dataset.removeHome);
-    if (h && confirm(`Remove the "${h.name}" tab? Amounts already entered still count in your totals.`)) { h.closed = true; markDirty('config'); render(); }
+    if (h && confirm(`Remove the "${h.name}" home? Its amounts will no longer count in your totals. You can restore it from Settings.`)) { h.closed = true; markDirty('config'); render(); }
     return;
   }
-  if (el.dataset.closeSec) { // × on a home section: hides it, past amounts still count
+  if (el.dataset.restoreHome) { // Settings → Removed homes → Restore: the tab and its amounts come back
+    const hm = state.config.homes.find(x => x.id === el.dataset.restoreHome);
+    if (hm) { hm.closed = false; markDirty('config'); render(); }
+    return;
+  }
+  if (el.dataset.closeSec) { // × on a home section: removes it, its amounts stop counting
     const [hid, sid] = el.dataset.closeSec.split('|');
     const s = state.config.homes.find(h => h.id === hid)?.sections.find(x => x.id === sid);
-    if (s && confirm(`Close the "${s.title || sectionType(s).title}" section? Amounts already entered still count in your totals. You can add it back later.`)) {
+    if (s && confirm(`Delete the "${s.title || sectionType(s).title}" section? Its amounts will no longer count in your totals.`)) {
       s.closed = true; markDirty('config'); const y = window.scrollY; render(); window.scrollTo(0, y);
     }
     return;
   }
-  if (el.dataset.addSec) { // "Add section" card on a home tab; a closed section of the same kind comes back with its amounts
+  if (el.dataset.addSec) { // "Add section" card on a home tab: always starts a new, empty section
     const h = state.config.homes.find(x => x.id === el.dataset.addSec); if (!h) return;
     const type = $('#secType').value, name = $('#secName').value.trim();
     if (type === 'custom' && !name) { $('#secName').focus(); return; }
-    let s = type === 'custom' ? null : h.sections.find(x => x.type === type);
-    if (s) s.closed = false;
-    else h.sections.push(s = { id: h.id + '_' + (type === 'custom' ? rid() : type), type });
+    const base = h.id + '_' + type, s = { id: h.sections.some(x => x.id === base) || type === 'custom' ? base + '_' + rid() : base, type };
+    h.sections.push(s);
     if (name) s.title = name;
     markDirty('config'); render(); return;
   }
