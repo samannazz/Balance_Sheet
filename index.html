@@ -78,6 +78,11 @@ h2{font-size:1.5rem;letter-spacing:-.015em;margin:0 0 4px}
 .flow span{display:block;height:100%;min-width:2px}
 .legend{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:6px 20px;padding:0;margin:0;list-style:none;font-size:.92rem}
 .legend li{display:flex;align-items:center;gap:8px}
+/* Overview: one block per home, split by a faint white line */
+.ov-block + .ov-block{border-top:1px solid rgba(255,255,255,.18);margin-top:12px;padding-top:12px}
+.ov-title{display:flex;justify-content:space-between;gap:12px;font-size:.85rem;font-weight:600;color:var(--muted);margin-bottom:8px;text-transform:uppercase;letter-spacing:.04em}
+.ov-title b{color:var(--ink);text-transform:none}
+.flow-sep{flex:none;width:2px;background:rgba(255,255,255,.45)}
 .legend i{width:10px;height:10px;border-radius:2px;flex:none}
 .legend .amt{margin-left:auto;font-weight:600}
 
@@ -338,16 +343,17 @@ function prevSaved(k) { return savedMonths().filter(x => x < k).pop(); }
 // home sections of the same kind add up across all homes (Rent of every home is one "Rent" group)
 function groupsFor(m) {
   const L = m.lists, by = new Map();
-  for (const s of countedSections()) {
+  // grouped per home (each part remembers its home, so the Overview can show one block per home)
+  for (const h of state.config.homes.filter(h => !h.closed && !h.offOverview)) for (const s of h.sections.filter(s => !s.closed)) {
     if (s.type === 'edu') continue; // education is taken out separately, see calc
     // a section you named yourself (e.g. Fuel renamed "cametti") shows under its own name, not the type's
-    const t = sectionType(s), own = s.type === 'custom' || !SECTION_TYPES[s.type] || !!s.title, key = own ? s.id : s.type;
-    const g = by.get(key) || { key, label: own ? s.title || 'Other' : t.title, color: t.color, value: 0 };
+    const t = sectionType(s), own = s.type === 'custom' || !SECTION_TYPES[s.type] || !!s.title, key = h.id + '|' + (own ? s.id : s.type);
+    const g = by.get(key) || { key, home: h.id, label: own ? s.title || 'Other' : t.title, color: t.color, value: 0 };
     g.value += sumIn(L[s.id], m.month); by.set(key, g);
   }
   const g = [...by.values()];
-  // each open personal tab's monthly amount counts as spending (removed tabs don't)
-  for (const p of state.config.people.filter(p => !p.closed)) g.push({ key: 'p:' + p.id, label: p.name, color: 'var(--c-allowance)', value: num(m[personKeys(p).amount]) });
+  // personal tabs (My allowance…) are NOT counted here: the Overview and Money in hand only include
+  // homes with "Show on Overview" ticked. Each personal tab keeps its own Spent / Remaining.
   state.config.custom.filter(c => c.counts).forEach(c => g.push({ key: c.id, label: c.name, color: 'var(--c-custom)', value: sumIn(L[c.id], m.month) }));
   return g;
 }
@@ -652,10 +658,23 @@ const views = {
   // last 6 months chart
   overview() {
     const m = getMonth(), c = calc(m), carry = carried(state.cur), end = carry + c.left;
-    const parts = groupsFor(m).filter(g => g.value > 0);
-    if (c.edu > 0) parts.push({ key: 'edu', label: 'Education', color: 'var(--c-edu)', value: c.edu });
+    // one block per home with "Show on Overview" ticked (plus "+ Section" sections that count as spending),
+    // separated by a faint white line in the colour bar and in the list below it
+    const all = groupsFor(m).filter(g => g.value > 0);
+    const blocks = state.config.homes.filter(h => !h.closed && !h.offOverview).map(h => {
+      const ps = all.filter(p => p.home === h.id);
+      const edu = sumIn(h.sections.filter(s => !s.closed && s.type === 'edu').flatMap(s => m.lists[s.id] || []), m.month);
+      if (edu > 0) ps.push({ key: h.id + '|edu', label: 'Education', color: 'var(--c-edu)', value: edu });
+      return { title: h.name, parts: ps };
+    });
+    blocks.push({ title: 'Other sections', parts: all.filter(p => !p.home) });
+    const shown = blocks.filter(b => b.parts.length), parts = shown.flatMap(b => b.parts);
     const denom = Math.max(c.income, c.spent + c.edu, 1);
-    const flow = parts.map(p => `<span style="width:${p.value / denom * 100}%;background:${p.color}" title="${esc(p.label)}: ${esc(fmt(p.value))}"></span>`).join('');
+    const seg = p => `<span style="width:${p.value / denom * 100}%;background:${p.color}" title="${esc(p.label)}: ${esc(fmt(p.value))}"></span>`;
+    const flow = shown.map(b => b.parts.map(seg).join('')).join('<span class="flow-sep"></span>');
+    const blockList = shown.map(b => `<div class="ov-block"><div class="ov-title"><span>${esc(b.title)}</span><b class="num">${fmt(b.parts.reduce((s, p) => s + p.value, 0))}</b></div>${legend(b.parts)}</div>`).join('')
+      + (c.left > 0 ? `<div class="ov-block">${legend([{ label: 'Left over', color: 'var(--c-left)', value: c.left }])}</div>` : '')
+      || legend([]);
     const prev = prevSaved(state.cur);
     const owed = state.ledger.lent.reduce((s, i) => s + Math.max(0, num(i.amount) - num(i.repaid)), 0);
     const weOwe = state.ledger.borrowed.reduce((s, i) => s + Math.max(0, num(i.amount) - num(i.repaid)), 0);
@@ -679,7 +698,7 @@ const views = {
         <div class="hero-sub"><span>Carried from earlier months <b class="num">${fmt(carry)}</b></span>
           <span>Left this month <b class="num ${c.left < 0 ? 'neg' : ''}">${fmt(c.left)}</b></span></div>
         <div class="flow" aria-hidden="true">${flow}</div>
-        ${legend(parts.concat(c.left > 0 ? [{ label: 'Left over', color: 'var(--c-left)', value: c.left }] : []))}
+        ${blockList}
       </section>
       <div class="stats">
         <div class="stat"><small>Income</small><b class="num">${fmt(c.income)}</b></div>
